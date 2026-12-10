@@ -3,6 +3,7 @@ import { Link, useParams, useNavigate } from "react-router-dom";
 import { PageHero } from "@/components/ui/PageHero";
 import { getOsseousCategories } from "@/lib/osseous-products";
 import { useLanguage } from "@/context/LanguageContext";
+import { evaluateSearchHit, extractSearchTokens, normalizeSearchText } from "@/lib/search";
 
 interface ProductCardProps {
   product: {
@@ -144,11 +145,23 @@ export function ProductsListPage() {
 
   const filteredProducts = useMemo(() => {
     if (!category) return [];
-    const query = searchQuery.toLowerCase().trim();
-    if (!query) return category.products;
-    return category.products.filter((p: any) =>
-      p.title.toLowerCase().includes(query)
-    );
+    const normQuery = normalizeSearchText(searchQuery).trim();
+    if (!normQuery) return category.products;
+
+    const scored: Array<{ product: any; score: number }> = [];
+    for (const p of category.products) {
+      const sku = (p as any).sku || "";
+      const normTitle = normalizeSearchText(p.title);
+      const normText = normalizeSearchText(`${p.title} ${sku}`);
+      const tokens = extractSearchTokens(normText, sku ? [sku] : []);
+      const match = evaluateSearchHit(normQuery, normText, tokens, normTitle);
+      if (match) {
+        scored.push({ product: p, score: match.score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((item) => item.product);
   }, [category, searchQuery]);
 
   if (!category) {
