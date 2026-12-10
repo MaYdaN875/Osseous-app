@@ -8,27 +8,25 @@ import type { NavLinkItem } from "@/config/navigation";
 import { asset, getCategories, getCategoryTitle, getProductTitle, makeSku } from "@/lib/catalog";
 import { getOsseousCategories } from "@/lib/osseous-products";
 import { useLanguage } from "@/context/LanguageContext";
+import { evaluateSearchHit, extractSearchTokens, normalizeSearchText } from "@/lib/search";
 
 // Un resultado de búsqueda: texto, enlace, grupo, SKU, foto e índice normalizado
 type Hit = {
   label: string;
+  normLabel: string;
   to: string;
   group: string;
   sku?: string;
   image?: string;
   searchText: string;
+  searchTokens: string[];
 };
-
-// Quito acentos y mayúsculas para que la búsqueda no sea quisquillosa
-const normalize = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
 
 // Resalta en amarillo suave los términos que coincidan en el texto
 function highlightMatch(text: string, terms: string[]): ReactNode {
-  if (!terms.length) return text;
+  const cleanTerms = Array.from(new Set(terms.filter(Boolean))).sort((a, b) => b.length - a.length);
+  if (!cleanTerms.length) return text;
+
   const accentMap: Record<string, string> = {
     a: "[aáàäâ]",
     e: "[eéèëê]",
@@ -38,7 +36,7 @@ function highlightMatch(text: string, terms: string[]): ReactNode {
     n: "[nñ]",
   };
 
-  const patternParts = terms.map((term) =>
+  const patternParts = cleanTerms.map((term) =>
     term
       .split("")
       .map((char) => accentMap[char] || char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -50,7 +48,7 @@ function highlightMatch(text: string, terms: string[]): ReactNode {
     const parts = text.split(regex);
     if (parts.length <= 1) return text;
     return parts.map((part, i) => {
-      const isMatch = terms.some((t) => normalize(part) === t);
+      const isMatch = cleanTerms.some((t) => normalizeSearchText(part) === t);
       return isMatch ? (
         <mark key={i} className="search-highlight">
           {part}
@@ -70,6 +68,16 @@ function buildIndex(lang: "es" | "en", t: (key: string) => string): Hit[] {
   const osseousData = getOsseousCategories(lang);
   const seenKeys = new Set<string>();
 
+  const pushHit = (hit: Omit<Hit, "normLabel" | "searchText" | "searchTokens">, rawText: string) => {
+    const searchText = normalizeSearchText(rawText);
+    hits.push({
+      ...hit,
+      normLabel: normalizeSearchText(hit.label),
+      searchText,
+      searchTokens: extractSearchTokens(searchText, hit.sku ? [hit.sku] : []),
+    });
+  };
+
   const walk = (items: NavLinkItem[]) => {
     for (const item of items) {
       if (!item.to.includes("#") && item.to !== "/productos") {
@@ -77,12 +85,14 @@ function buildIndex(lang: "es" | "en", t: (key: string) => string): Hit[] {
         const key = `page-${item.to}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
-          hits.push({
-            label,
-            to: item.to,
-            group: t("search.pages_group"),
-            searchText: normalize(`${label} ${t("search.pages_group")}`),
-          });
+          pushHit(
+            {
+              label,
+              to: item.to,
+              group: t("search.pages_group"),
+            },
+            `${label} ${t("search.pages_group")}`
+          );
         }
       }
       if (item.children) walk(item.children);
@@ -93,45 +103,51 @@ function buildIndex(lang: "es" | "en", t: (key: string) => string): Hit[] {
   // Indexar Catálogo Osseous (todos los 96 productos actualizados)
   for (const cat of getCategories()) {
     const catTitle = getCategoryTitle(cat.id, cat.title, lang);
-    hits.push({
-      label: catTitle,
-      to: `/catalogo/${cat.id}`,
-      group: t("search.catalog_group"),
-      searchText: normalize(`${catTitle} ${t("search.catalog_group")}`),
-    });
+    pushHit(
+      {
+        label: catTitle,
+        to: `/catalogo/${cat.id}`,
+        group: t("search.catalog_group"),
+      },
+      `${catTitle} ${t("search.catalog_group")}`
+    );
 
     for (const p of cat.products) {
       const prodTitle = getProductTitle(p.id, p.title, lang);
       const sku = makeSku(cat.id, p.id);
-      const normTitle = normalize(prodTitle);
+      const normTitle = normalizeSearchText(prodTitle);
       seenKeys.add(normTitle);
 
-      hits.push({
-        label: prodTitle,
-        to: `/producto/${p.id}`,
-        group: catTitle,
-        sku,
-        image: p.image ? asset(p.image) : undefined,
-        searchText: normalize(`${prodTitle} ${catTitle} ${sku}`),
-      });
+      pushHit(
+        {
+          label: prodTitle,
+          to: `/producto/${p.id}`,
+          group: catTitle,
+          sku,
+          image: p.image ? asset(p.image) : undefined,
+        },
+        `${prodTitle} ${catTitle} ${sku}`
+      );
     }
   }
 
   // Indexar Productos de Osseous (fichas históricas, evitando duplicar títulos ya indexados)
   for (const cat of osseousData) {
     for (const p of cat.products) {
-      const normTitle = normalize(p.title);
+      const normTitle = normalizeSearchText(p.title);
       if (!seenKeys.has(normTitle)) {
         seenKeys.add(normTitle);
         const sku = (p as any).sku || "";
-        hits.push({
-          label: p.title,
-          to: `/ficha/${cat.id}/${p.slug}`,
-          group: cat.title,
-          sku: sku || undefined,
-          image: p.images && p.images[0] ? p.images[0] : undefined,
-          searchText: normalize(`${p.title} ${cat.title} ${sku}`),
-        });
+        pushHit(
+          {
+            label: p.title,
+            to: `/ficha/${cat.id}/${p.slug}`,
+            group: cat.title,
+            sku: sku || undefined,
+            image: p.images && p.images[0] ? p.images[0] : undefined,
+          },
+          `${p.title} ${cat.title} ${sku}`
+        );
       }
     }
   }
@@ -164,18 +180,30 @@ export function SearchOverlay({ open, onClose }: Readonly<{ open: boolean; onClo
     };
   }, [open, onClose]);
 
+  // Búsqueda inteligente con tolerancia a errores tipográficos y ordenamiento por relevancia
+  const normQuery = normalizeSearchText(query).trim();
+  const canSearch = normQuery.replace(/\s+/g, "").length >= 2;
+
+  const results = useMemo(() => {
+    if (!canSearch) return [];
+
+    const scored: Array<{ hit: Hit; score: number; highlightTokens: string[] }> = [];
+    for (const hit of index) {
+      const match = evaluateSearchHit(normQuery, hit.searchText, hit.searchTokens, hit.normLabel);
+      if (match) {
+        scored.push({
+          hit,
+          score: match.score,
+          highlightTokens: match.highlightTokens,
+        });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, 20);
+  }, [canSearch, normQuery, index]);
+
   if (!open) return null;
-
-  // Búsqueda inteligente por palabras sueltas
-  const q = normalize(query.trim());
-  const terms = q.split(/\s+/).filter(Boolean);
-
-  const results =
-    terms.length > 0 && terms[0].length >= 2
-      ? index
-          .filter((h) => terms.every((term) => h.searchText.includes(term)))
-          .slice(0, 16)
-      : [];
 
   const go = (to: string) => {
     onClose();
@@ -202,10 +230,10 @@ export function SearchOverlay({ open, onClose }: Readonly<{ open: boolean; onClo
       </div>
 
       <div className="search-overlay__results">
-        {terms.length > 0 && terms[0].length >= 2 && results.length === 0 && (
+        {canSearch && results.length === 0 && (
           <p className="search-overlay__empty">{t("search.no_results")}</p>
         )}
-        {results.map((hit) => (
+        {results.map(({ hit, highlightTokens }) => (
           <button
             key={`${hit.group}-${hit.to}-${hit.label}`}
             type="button"
@@ -218,7 +246,7 @@ export function SearchOverlay({ open, onClose }: Readonly<{ open: boolean; onClo
               <span className="search-overlay__item-dot" aria-hidden="true" />
             )}
             <span className="search-overlay__item-text">
-              <b>{highlightMatch(hit.label, terms)}</b>
+              <b>{highlightMatch(hit.label, highlightTokens)}</b>
               <small>
                 {hit.sku && <span className="search-overlay__sku-pill">{hit.sku}</span>}
                 <span>{hit.group}</span>
